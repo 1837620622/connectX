@@ -1,15 +1,16 @@
-# 特朗普推特监控器
+# 特朗普 Truth Social 监控器
 
-这个程序会监控特朗普的推特账号，当有新推文发布时，自动通过 PushPlus 推送到微信。
+实时监控特朗普的 Truth Social 账号，当有新帖文发布时，自动通过 PushPlus 推送到微信。
 
 ## 功能特点
 
-- 通过 RSS 源实时监控特朗普的推特账号
-- 自动将新推文推送到微信（通过 PushPlus）
+- 通过 trumpstruth.org RSS 源实时监控特朗普的 Truth Social 账号
+- 自动将新帖文推送到微信（通过 PushPlus）
 - 支持群组推送，一次发送多人接收
-- 包含推文时间、内容和链接
+- 包含帖文时间、内容和链接
 - 每5分钟检查一次更新
-- 错误自动重试机制
+- 指数退避错误重试机制
+- HTML 标签自动清理，推送纯文本内容
 
 ## 安装步骤
 
@@ -41,6 +42,12 @@
 python trump_tweet_monitor.py
 ```
 
+## 测试 RSS 源连接
+
+```bash
+python test_rss.py
+```
+
 ## Zeabur 部署
 
 1. Fork 本仓库到你的 GitHub 账号
@@ -52,9 +59,15 @@ python trump_tweet_monitor.py
    - `PUSHPLUS_TOPIC`: 群组编码
 6. 部署完成后服务会自动运行
 
+## 数据源
+
+| 数据源 | 地址 | 说明 |
+| --- | --- | --- |
+| trumpstruth.org | https://www.trumpstruth.org/feed | 主数据源，Truth Social 归档站，稳定可靠 |
+
 ## 注意事项
 
-- 程序使用 nitter 提供的 RSS 源来获取推文
+- 数据源为 trumpstruth.org 提供的 Truth Social RSS 归档
 - 请确保 PushPlus 配置正确
 - 程序需要持续运行才能保持监控
-- Zeabur 部署后会自动保持运行 
+- Zeabur 部署后会自动保持运行

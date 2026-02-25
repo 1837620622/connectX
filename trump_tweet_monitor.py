@@ -3,13 +3,11 @@ import time
 import logging
 import random
 from datetime import datetime
-import json
+import re
 import requests
 from dotenv import load_dotenv
 import feedparser
 import urllib.request
-import socks
-import socket
 from urllib.error import HTTPError
 
 # 设置日志记录
@@ -27,9 +25,8 @@ PUSHPLUS_TOKEN = os.getenv('PUSHPLUS_TOKEN', '')
 PUSHPLUS_TOPIC = os.getenv('PUSHPLUS_TOPIC', '')  # 群组编码
 PUSHPLUS_API_URL = 'http://www.pushplus.plus/send'
 
-# 代理设置
-USE_PROXY = True  # 是否使用代理
-PROXY_TYPE = 'HTTP'  # 代理类型: 'HTTP', 'SOCKS4', 'SOCKS5'
+# 代理设置（truthsocial 源通常无需代理，如需要可开启）
+USE_PROXY = False  # 是否使用代理
 PROXY_HOST = '127.0.0.1'  # 代理主机
 PROXY_PORT = 7890  # 代理端口 (Clash默认端口)
 
@@ -38,56 +35,38 @@ MIN_REQUEST_INTERVAL = 60  # 最短请求间隔（秒）
 JITTER_RANGE = 30  # 随机抖动范围（秒）
 last_request_time = {}  # 记录每个URL的上次请求时间
 
-# RSS 源地址 - 根据测试调整优先级
-TRUMP_RSS_URL = "https://nitter.privacydev.net/realDonaldTrump/rss"  # 测试有20条内容的源优先
+# RSS 源地址 - Truth Social 归档站（主源，稳定可靠）
+TRUMP_RSS_URL = "https://www.trumpstruth.org/feed"
 # 备用RSS源
 BACKUP_RSS_URLS = [
-    "https://nitter.net/realDonaldTrump/rss",  # 连接成功但无内容
-    "https://nitter.net/JDVance/rss",  # 副总统候选人账号
-    "https://nitter.net/realDonaldTrump45/rss",  # 可能的备用账号
-    "https://nitter.mehicano.me/realDonaldTrump/rss",
-    "https://twitter116.com/realDonaldTrump/rss",
-    "https://nitter.pussthecat.org/realDonaldTrump/rss",
-    "https://nitter.1d4.us/realDonaldTrump/rss",
-    "https://nitter.poast.org/realDonaldTrump/rss",  # 403
-    "https://twiiit.com/realDonaldTrump/rss",  # 403
-    "https://x.com/realDonaldTrump/rss"  # 直接尝试X.com，虽然可能不提供RSS
+    "https://www.trumpstruth.org/feed",  # 主源重试
 ]
 
 # 设置代理
 def setup_proxy():
     if USE_PROXY:
-        logging.info(f"设置{PROXY_TYPE}代理: {PROXY_HOST}:{PROXY_PORT}")
+        logging.info(f"设置HTTP代理: {PROXY_HOST}:{PROXY_PORT}")
         
         # 为requests设置代理
         global proxies
-        if PROXY_TYPE.upper() in ['HTTP', 'HTTPS']:
-            proxies = {
-                'http': f'http://{PROXY_HOST}:{PROXY_PORT}',
-                'https': f'http://{PROXY_HOST}:{PROXY_PORT}'
-            }
-        else:  # SOCKS代理
-            proxies = {
-                'http': f'socks5://{PROXY_HOST}:{PROXY_PORT}',
-                'https': f'socks5://{PROXY_HOST}:{PROXY_PORT}'
-            }
+        proxies = {
+            'http': f'http://{PROXY_HOST}:{PROXY_PORT}',
+            'https': f'http://{PROXY_HOST}:{PROXY_PORT}'
+        }
         
         # 为urllib和feedparser设置代理
-        if PROXY_TYPE.upper() == 'HTTP':
-            proxy_handler = urllib.request.ProxyHandler({
-                'http': f'http://{PROXY_HOST}:{PROXY_PORT}',
-                'https': f'http://{PROXY_HOST}:{PROXY_PORT}'
-            })
-            opener = urllib.request.build_opener(proxy_handler)
-            urllib.request.install_opener(opener)
-        elif PROXY_TYPE.upper() in ['SOCKS4', 'SOCKS5']:
-            socks_type = socks.SOCKS5 if PROXY_TYPE.upper() == 'SOCKS5' else socks.SOCKS4
-            socks.set_default_proxy(socks_type, PROXY_HOST, PROXY_PORT)
-            socket.socket = socks.socksocket
+        proxy_handler = urllib.request.ProxyHandler({
+            'http': f'http://{PROXY_HOST}:{PROXY_PORT}',
+            'https': f'http://{PROXY_HOST}:{PROXY_PORT}'
+        })
+        opener = urllib.request.build_opener(proxy_handler)
+        urllib.request.install_opener(opener)
         
         logging.info("代理设置完成")
+    else:
+        logging.info("未启用代理，直接连接")
 
-def send_to_pushplus(text, title="特朗普推文监控"):
+def send_to_pushplus(text, title="特朗普 Truth Social 监控"):
     """发送消息到 PushPlus"""
     data = {
         "token": PUSHPLUS_TOKEN,
@@ -114,27 +93,33 @@ def send_to_pushplus(text, title="特朗普推文监控"):
         print(f"发送消息异常: {str(e)}")
         return False
 
+def clean_html_tags(text):
+    """清理HTML标签，提取纯文本"""
+    # 移除HTML标签
+    clean = re.sub(r'<[^>]+>', '', text)
+    # 处理HTML实体
+    clean = clean.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+    clean = clean.replace('&quot;', '"').replace('&#39;', "'")
+    # 清理多余空白
+    clean = re.sub(r'\s+', ' ', clean).strip()
+    return clean
+
 def format_tweet_message(entry):
     """格式化推文消息"""
-    # 添加适当的处理以清理链接格式
-    link = entry.link
-    # 如果是Nitter链接，添加提示，同时提供原始Twitter链接
-    if "nitter" in link:
-        # 从Nitter链接提取Twitter原始链接
-        twitter_user = link.split("/")[-2]
-        tweet_id = link.split("/")[-1]
-        original_link = f"https://twitter.com/{twitter_user}/status/{tweet_id}"
-        return f"""特朗普发布推文：
-时间：{entry.published}
-内容：{entry.title}
-Nitter链接：{link}
-Twitter链接：{original_link}
-
-注意：如果链接无法打开，可能是因为请求频率限制，请稍后再试。"""
-    else:
-        return f"""特朗普发布推文：
-时间：{entry.published}
-内容：{entry.title}
+    link = entry.get('link', '')
+    title = entry.get('title', '')
+    published = entry.get('published', '')
+    
+    # 清理description中的HTML标签
+    description = entry.get('description', '') or entry.get('summary', '')
+    content = clean_html_tags(description) if description else title
+    
+    # 如果content和title重复，只显示一个
+    display_content = content if content else title
+    
+    return f"""特朗普发布Truth Social：
+时间：{published}
+内容：{display_content}
 链接：{link}"""
 
 def respect_rate_limit(url):
@@ -163,7 +148,7 @@ def parse_rss_with_proxy(url):
         # 尊重请求速率限制
         respect_rate_limit(url)
         
-        logging.info(f"尝试通过代理获取RSS: {url}")
+        logging.info(f"尝试获取RSS: {url}")
         if USE_PROXY:
             try:
                 # 使用urllib创建带代理的请求
@@ -207,6 +192,10 @@ def parse_rss_with_proxy(url):
         empty_feed.entries = []
         return empty_feed
 
+def get_entry_id(entry):
+    """安全获取条目的唯一标识（兼容 id / guid / link）"""
+    return entry.get('id', '') or entry.get('guid', '') or entry.get('link', '')
+
 def push_recent_tweets(count=3):
     """推送最近的推文"""
     logging.info(f"尝试获取最近{count}条推文")
@@ -223,32 +212,34 @@ def push_recent_tweets(count=3):
             logging.info(f"尝试备用RSS源: {backup_url}")
             feed = parse_rss_with_proxy(backup_url)
             if feed.entries:
-                logging.info(f"备用源 {backup_url} 成功获取到 {len(feed.entries)} 条推文")
+                logging.info(f"备用源 {backup_url} 成功获取到 {len(feed.entries)} 条帖文")
                 break
         
         if not feed.entries:
             logging.error("所有RSS源均未返回数据")
-            send_to_pushplus("⚠️ 未能获取到特朗普的最近推文，所有RSS源均无返回")
+            send_to_pushplus("⚠️ 未能获取到特朗普的最近帖文，所有RSS源均无返回")
             return None
     else:
-        logging.info(f"成功获取到 {len(feed.entries)} 条推文")
+        logging.info(f"成功获取到 {len(feed.entries)} 条帖文")
     
     # 只取前count条或者全部（如果少于count条）
     entries = feed.entries[:min(count, len(feed.entries))]
     
     # 发送汇总消息
-    send_to_pushplus(f"📋 特朗普最近{len(entries)}条推文汇总：")
+    send_to_pushplus(f"📋 特朗普最近{len(entries)}条Truth Social帖文汇总：")
     
     # 逐条发送
     for entry in entries:
         send_to_pushplus(format_tweet_message(entry))
-        logging.info(f"推送推文: {entry.id}")
+        entry_id = get_entry_id(entry)
+        logging.info(f"推送帖文: {entry_id}")
         time.sleep(1)  # 短暂延迟避免消息太快
     
-    # 返回最新推文的ID用于后续检查
+    # 返回最新帖文的ID用于后续检查
     if feed.entries:
-        logging.info(f"最新推文ID: {feed.entries[0].id}")
-        return feed.entries[0].id
+        latest_id = get_entry_id(feed.entries[0])
+        logging.info(f"最新帖文ID: {latest_id}")
+        return latest_id
     return None
 
 def get_working_rss_source():
@@ -273,17 +264,17 @@ def main():
     # 发送启动通知
     start_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     proxy_info = f"代理设置: {'启用' if USE_PROXY else '禁用'}"
-    startup_msg = f"🤖 特朗普推特监控机器人已启动\n启动时间：{start_time}\n{proxy_info}\n监控频率：每5分钟检查一次"
+    startup_msg = f"🤖 特朗普 Truth Social 监控机器人已启动\n启动时间：{start_time}\n{proxy_info}\n数据源：trumpstruth.org\n监控频率：每5分钟检查一次"
     logging.info(startup_msg)
     send_to_pushplus(startup_msg)
     print("已发送启动通知")
     
-    # 推送最近三条推文并获取最新的推文ID
-    logging.info("正在获取最近三条推文...")
-    print("正在获取最近三条推文...")
+    # 推送最近三条帖文并获取最新的帖文ID
+    logging.info("正在获取最近三条帖文...")
+    print("正在获取最近三条帖文...")
     last_entry_id = push_recent_tweets(3)
-    logging.info(f"初始推文ID: {last_entry_id}")
-    print(f"初始推文ID: {last_entry_id}")
+    logging.info(f"初始帖文ID: {last_entry_id}")
+    print(f"初始帖文ID: {last_entry_id}")
     
     retry_count = 0
     last_error_time = None
@@ -318,23 +309,24 @@ def main():
                 
                 latest_entry = feed.entries[0]
                 
-                # 如果是新推文
-                if last_entry_id != latest_entry.id:
-                    new_tweet_msg = f"发现新推文: {latest_entry.title}"
+                # 如果是新帖文
+                latest_id = get_entry_id(latest_entry)
+                if last_entry_id != latest_id:
+                    new_tweet_msg = f"发现新帖文: {latest_entry.get('title', '')}"
                     logging.info(new_tweet_msg)
                     print(new_tweet_msg)
                     send_to_pushplus(format_tweet_message(latest_entry))
-                    last_entry_id = latest_entry.id
-                    logging.info(f"更新最新推文ID: {last_entry_id}")
+                    last_entry_id = latest_id
+                    logging.info(f"更新最新帖文ID: {last_entry_id}")
                 else:
-                    logging.info("没有新推文")
+                    logging.info("没有新帖文")
             else:
                 logging.warning("RSS源未返回任何条目")
                 
                 # 每24小时发送一次状态报告
                 current_hour = datetime.now().hour
                 if current_hour == 9:  # 每天上午9点
-                    status_msg = f"📊 监控状态报告: 所有RSS源目前未返回任何推文，但监控服务正常运行中"
+                    status_msg = f"📊 监控状态报告: RSS源目前未返回任何帖文，但监控服务正常运行中"
                     logging.info(status_msg)
                     send_to_pushplus(status_msg)
             
